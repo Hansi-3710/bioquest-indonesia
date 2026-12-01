@@ -13,6 +13,8 @@ import { pool } from '../src/db.js';
 import { hashPassword } from '../src/security/password.js';
 import { encryptField, emailBlindIndex, decryptField } from '../src/security/crypto.js';
 import { verifyChain } from '../src/services/audit.js';
+import { cellFor } from '../src/services/geo.js';
+import { buildHeatPoints } from '../public/js/map-heat.js';
 
 let server, base, owner;
 const tag = Date.now().toString(36);
@@ -44,13 +46,30 @@ after(async () => { server.close(); await owner.end(); await pool.end(); });
 
 const pw = 'correct horse battery staple';
 const photo = () => sharp({ create: { width: 640, height: 480, channels: 3, background: { r: 30, g: 140, b: 70 } } }).jpeg().toBuffer();
-const uploadForm = async (extra = {}) => {
+const uploadForm = async (extra = {}, coordinates = ['-6.9', '107.6']) => {
   const fd = new FormData();
   fd.append('files', new Blob([await photo()], { type: 'image/jpeg' }), 'leaf.jpg');
-  fd.append('lat', '-6.9'); fd.append('lon', '107.6'); fd.append('placeLabel', 'Bandung'); fd.append('notes', 'secret note');
+  if (coordinates) { fd.append('lat', coordinates[0]); fd.append('lon', coordinates[1]); }
+  fd.append('placeLabel', 'Bandung'); fd.append('notes', 'secret note');
   for (const [k, v] of Object.entries(extra)) fd.append(k, v);
   return fd;
 };
+
+async function createSighting(client, slug, coordinates) {
+  const uploaded = await client.call('POST', '/api/observations', await uploadForm({}, coordinates));
+  assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data));
+  const identified = await client.call('POST', `/api/observations/${uploaded.data.observation.id}/identify`,
+    { choice: 'manual', speciesSlug: slug });
+  assert.equal(identified.status, 200, JSON.stringify(identified.data));
+  return identified.data.observation;
+}
+
+async function registerExplorer(client, email, displayName) {
+  const response = await client.call('POST', '/api/auth/register', {
+    email, password: pw, displayName, acceptTerms: true
+  });
+  assert.equal(response.status, 201, JSON.stringify(response.data));
+}
 
 test('security headers are strict', async () => {
   const r = await new Client().call('GET', '/');
@@ -61,6 +80,10 @@ test('security headers are strict', async () => {
   assert.doesNotMatch(csp.match(/style-src [^;]*/)[0], /unsafe-inline/, 'no inline <style> blocks');
   assert.equal(r.headers.get('x-frame-options'), 'DENY');
   assert.equal(r.headers.get('x-powered-by'), null);
+  assert.match(csp.match(/img-src [^;]*/)[0], /https:\/\/server\.arcgisonline\.com/);
+  assert.doesNotMatch(csp.match(/img-src [^;]*/)[0], /https:\/\/(?!server\.arcgisonline\.com)[\w.-]+/);
+  assert.equal((await new Client().call('GET', '/vendor/leaflet/leaflet.js')).status, 200);
+  assert.equal((await new Client().call('GET', '/vendor/leaflet.heat/leaflet-heat-global.js')).status, 200);
 });
 
 test('registration enforces password policy and sets a hardened cookie', async () => {
@@ -170,6 +193,56 @@ test('points, badges and challenges are computed on the server', async () => {
   assert.equal(s.data.points, 100); assert.equal(s.data.speciesFound, 1);
   assert.equal((await ayu.call('POST', '/api/play/challenges/4/claim')).status, 200);
   assert.equal((await ayu.call('POST', '/api/play/challenges/4/claim')).status, 400, 'reward is claimable once');
+});
+
+test('map markers and heat data use only this explorer’s eligible approximate sightings', async () => {
+  const explorer = new Client();
+  await registerExplorer(explorer, `map${tag}@t.io`, 'Map Explorer');
+
+  const normalFirst = await createSighting(explorer, 'ladybug', ['-6.9', '107.6']);
+  await createSighting(explorer, 'ladybug', ['-6.9', '107.6']);
+  await createSighting(explorer, 'jasmine', ['-6.2', '107.6']);
+  const unlocated = await createSighting(explorer, 'javan-tree-frog', null);
+  const sensitive = await createSighting(explorer, 'javan-hawk-eagle', ['-6.9', '107.6']);
+
+  const otherExplorer = new Client();
+  await registerExplorer(otherExplorer, `mapother${tag}@t.io`, 'Other Map Explorer');
+  await createSighting(otherExplorer, 'ladybug', ['-6.9', '107.6']);
+
+  const all = await explorer.call('GET', '/api/play/map?scope=all');
+  assert.equal(all.status, 200);
+  assert.equal(all.data.pins.length, 4);
+  assert.ok(all.data.pins.some((pin) => pin.slug === 'ladybug'));
+  assert.ok(!all.data.pins.some((pin) => pin.id === unlocated.id), 'unlocated observations are excluded');
+  assert.deepEqual(Object.keys(all.data.pins[0]).sort(), ['id', 'kind', 'lat', 'lon', 'name', 'slug']);
+  assert.ok(all.data.pins.every((pin) => !('geo' in pin) && !('gps' in pin)), 'exact GPS is never returned');
+
+  const normalCell = cellFor(-6.9, 107.6, false);
+  const sensitiveCell = cellFor(-6.9, 107.6, true);
+  assert.deepEqual(normalFirst.cell, { lat: normalCell.cell_lat, lon: normalCell.cell_lon });
+  assert.deepEqual(sensitive.cell, { lat: sensitiveCell.cell_lat, lon: sensitiveCell.cell_lon },
+    'manual selection retains sensitive species coarsening');
+  const normalHeat = buildHeatPoints(all.data.pins)
+    .find(([lat, lon]) => lat === normalCell.cell_lat && lon === normalCell.cell_lon);
+  const singleHeat = buildHeatPoints(all.data.pins).find(([lat, lon]) =>
+    lat !== normalCell.cell_lat || lon !== normalCell.cell_lon);
+  assert.ok(normalHeat[2] > singleHeat[2], 'repeated sightings in one cell increase heat intensity');
+
+  const animals = await explorer.call('GET', '/api/play/map?scope=animals');
+  assert.equal(animals.status, 200);
+  assert.equal(animals.data.pins.length, 3);
+  assert.ok(animals.data.pins.every((pin) => pin.kind !== 'tree' && pin.kind !== 'flower'));
+  assert.equal(buildHeatPoints(animals.data.pins).length, 2);
+  assert.equal(all.data.pins.length, 4, 'another explorer’s sighting is isolated');
+});
+
+test('map has no marker or heat data for a fresh explorer', async () => {
+  const explorer = new Client();
+  await registerExplorer(explorer, `mapempty${tag}@t.io`, 'Empty Map Explorer');
+  const response = await explorer.call('GET', '/api/play/map');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data.pins, []);
+  assert.deepEqual(buildHeatPoints(response.data.pins), []);
 });
 
 let sari;

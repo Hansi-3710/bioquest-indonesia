@@ -168,9 +168,15 @@ observations.post('/:id/identify', async (req, res, next) => {
         if (!o.ai_species_id) return { bad: 'There is no AI suggestion to accept.' };
         speciesId = o.ai_species_id;
       } else if (body.choice === 'manual') {
-        const { rows: [s] } = await db.query('SELECT id FROM species WHERE slug = $1', [body.speciesSlug ?? '']);
+        const { rows: [s] } = await db.query('SELECT id, sensitive FROM species WHERE slug = $1', [body.speciesSlug ?? '']);
         if (!s) return { bad: 'Pick a species from the list.' };
         speciesId = s.id;
+        if (o.geo_enc) {
+          const geo = JSON.parse(decryptField(o.geo_enc, 'observations.geo'));
+          const cell = cellFor(geo.lat, geo.lon, s.sensitive);
+          await db.query('UPDATE observations SET cell_lat = $2, cell_lon = $3 WHERE id = $1',
+            [id, cell.cell_lat, cell.cell_lon]);
+        }
       }
       const before = await badgesFor(db, user.id);
       let first = false;

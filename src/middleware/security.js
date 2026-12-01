@@ -13,7 +13,7 @@ export const securityHeaders = [
         'style-src': ["'self'"],
         // Inline style="" attributes only (cannot run code). Scripts and <style> blocks stay locked to our own files.
         'style-src-attr': ["'unsafe-inline'"],
-        'img-src': ["'self'", 'data:', 'blob:'],
+        'img-src': ["'self'", 'data:', 'blob:', 'https://server.arcgisonline.com'],
         'media-src': ["'self'", 'blob:'],
         'font-src': ["'self'"],
         'connect-src': ["'self'"],

@@ -17,6 +17,7 @@ import { research } from './routes/research.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pub = path.join(here, '..', 'public');
+const modules = path.join(here, '..', 'node_modules');
 
 export function createApp() {
   config.keys; // fail fast if secrets are missing or malformed
@@ -35,6 +36,8 @@ export function createApp() {
   app.get('/healthz', (req, res) => res.json({ ok: true }));
 
   // ---- static front end (strict CSP, long cache for versioned assets) ----
+  app.use('/vendor/leaflet', express.static(path.join(modules, 'leaflet', 'dist'), { maxAge: '1h' }));
+  app.use('/vendor/leaflet.heat', express.static(path.join(modules, 'leaflet.heat', 'dist'), { maxAge: '1h' }));
   app.use(express.static(pub, { index: false, dotfiles: 'ignore', maxAge: '1h', setHeaders: (res, p) => {
     if (p.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
     if (p.endsWith('.woff2')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');

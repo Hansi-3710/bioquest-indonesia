@@ -1,10 +1,12 @@
 import { get, post, patch, del, api, setCsrf, ApiError } from './api.js';
 import { esc, $, $$, hydrate, toast, fmtDate, fmtDateTime, pct } from './ui.js';
 import { NAV, BACK, BADGE, LOGO, ILL, speciesIcon } from './icons.js';
+import { buildHeatPoints } from './map-heat.js';
 
 const S = {
   user: null, view: 'boot', arg: null, summary: null, species: [], mapPins: [], lb: null,
-  lbScope: 'community', mapScope: 'all', authTab: 'login', err: '', ob: 0, busy: false,
+  lbScope: 'community', mapScope: 'all', mapMode: 'observations', mapTileError: false,
+  authTab: 'login', err: '', ob: 0, busy: false,
   cap: { files: [], urls: [], lat: null, lon: null, notes: '', place: '', share: false },
   result: null, saved: null, mine: []
 };
@@ -166,18 +168,21 @@ const V = {
   },
 
   map() {
-    const X = (lon) => ((lon - 94) / (142 - 94)) * 600, Y = (lat) => ((8 - lat) / (8 + 12)) * 250;
-    const grat = [];
-    for (let lon = 95; lon <= 140; lon += 5) grat.push(`<line class="grat" x1="${X(lon)}" x2="${X(lon)}" y1="0" y2="250"/>`);
-    for (let lat = -10; lat <= 5; lat += 5) grat.push(`<line class="grat" x1="0" x2="600" y1="${Y(lat)}" y2="${Y(lat)}"/>`);
-    const places = [['Sumatra', 101, -0.5], ['Java', 110, -7.3], ['Kalimantan', 114, 0.5], ['Sulawesi', 121, -2.5], ['Nusa Tenggara', 120, -9.3], ['Papua', 137, -4.5]];
-    const labels = places.map(([n, lon, lat]) => `<text class="lbl" x="${X(lon)}" y="${Y(lat)}" text-anchor="middle">${n}</text>`).join('');
-    const pins = S.mapPins.map((p) => `<circle class="pin" r="8" cx="${X(p.lon)}" cy="${Y(p.lat)}" tabindex="0" role="button" data-go="sp" data-arg="${esc(p.slug)}"><title>${esc(p.name)}</title></circle>`).join('');
-    return `<h2>Explore map</h2><div class="row" style="margin:10px 0">${[['all', 'All'], ['animals', 'Animals']].map(([k, n]) =>
-      `<button class="chip ${S.mapScope === k ? 'on' : ''}" data-act="mapscope" data-arg="${k}">${n}</button>`).join('')}</div>
-      <div class="mapbox"><svg viewBox="0 0 600 250" role="img" aria-label="Your sightings across Indonesia">${grat.join('')}${labels}${pins}</svg></div>
-      <p class="mute sm" style="margin:8px 0">${S.mapPins.length ? 'Tap a dot to open the species.' : 'Your sightings with a location will appear here.'}</p>
-      <div class="card"><b>Privacy</b><p class="mute sm">Dots show approximate areas, not exact spots. Rare and endangered species are blurred even more, so they stay safe from collectors.</p></div>`;
+    return `<h2>Explore map</h2>
+      <div class="map-options">
+        <div class="row" role="group" aria-label="Observation filter">
+          ${[['all', 'All'], ['animals', 'Animals']].map(([k, n]) =>
+            `<button class="chip ${S.mapScope === k ? 'on' : ''}" data-act="mapscope" data-arg="${k}" aria-pressed="${S.mapScope === k}">${n}</button>`).join('')}
+        </div>
+        <div class="map-modes" role="group" aria-label="Map mode">
+          ${[['observations', 'Observations'], ['heat', 'Heat map']].map(([k, n]) =>
+            `<button class="chip ${S.mapMode === k ? 'on' : ''}" data-act="mapmode" data-arg="${k}" aria-pressed="${S.mapMode === k}">${n}</button>`).join('')}
+        </div>
+      </div>
+      <div id="exploreMap" class="explore-map" role="application" aria-label="Interactive satellite map of your observations"></div>
+      <div id="mapLegend" class="map-legend" hidden><span class="mute sm">Fewer</span><i class="map-legend-gradient"></i><span class="mute sm">More observations</span></div>
+      <p id="mapStatus" class="mute sm map-status" role="status"></p>
+      <div class="card"><b>Privacy</b><p class="mute sm">Markers use approximate areas, never exact GPS. Rare and endangered species are blurred even more, and only your own eligible sightings are shown.</p></div>`;
   },
 
   prof() {
@@ -211,7 +216,109 @@ const LOADERS = {
   map: async () => { S.mapPins = (await get('/api/play/map?scope=' + S.mapScope)).pins; }
 };
 
+const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const SATELLITE_ATTRIBUTION = 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
+let exploreMap = null;
+let mapMarkerLayer = null;
+let mapHeatLayer = null;
+
+function refreshMapLayers() {
+  if (!exploreMap) return;
+  const L = window.L;
+  mapMarkerLayer.clearLayers();
+  for (const pin of S.mapPins) {
+    const marker = L.marker([Number(pin.lat), Number(pin.lon)], { title: pin.name, alt: pin.name })
+      .bindTooltip(pin.name);
+    marker.on('click', () => go('sp', pin.slug));
+    mapMarkerLayer.addLayer(marker);
+  }
+  mapHeatLayer.setLatLngs(buildHeatPoints(S.mapPins));
+
+  const activeLayer = S.mapMode === 'heat' ? mapHeatLayer : mapMarkerLayer;
+  const inactiveLayer = S.mapMode === 'heat' ? mapMarkerLayer : mapHeatLayer;
+  if (exploreMap.hasLayer(inactiveLayer)) exploreMap.removeLayer(inactiveLayer);
+  if (!exploreMap.hasLayer(activeLayer)) exploreMap.addLayer(activeLayer);
+
+  $$('[data-act="mapscope"]').forEach((button) => {
+    const selected = button.dataset.arg === S.mapScope;
+    button.classList.toggle('on', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  $$('[data-act="mapmode"]').forEach((button) => {
+    const selected = button.dataset.arg === S.mapMode;
+    button.classList.toggle('on', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  $('#mapLegend').hidden = S.mapMode !== 'heat';
+  $('#mapStatus').textContent = S.mapTileError
+    ? 'Satellite imagery could not be loaded. Check your connection and try again.'
+    : S.mapPins.length === 0
+      ? 'No eligible sightings with a location in this view yet.'
+      : S.mapMode === 'heat'
+        ? 'Warmer areas show higher concentrations of your approximate sightings.'
+        : 'Select a marker to open that species.';
+}
+
+function initializeExploreMap() {
+  if (exploreMap) return;
+  const L = window.L;
+  if (!L?.heatLayer) {
+    $('#mapStatus').textContent = 'Map resources could not be loaded. Reload the page to try again.';
+    return;
+  }
+
+  S.mapTileError = false;
+  exploreMap = L.map('exploreMap', { zoomControl: true, scrollWheelZoom: true })
+    .setView([-2.2, 118], 4);
+  const tiles = L.tileLayer(SATELLITE_TILES, {
+    maxZoom: 19,
+    attribution: SATELLITE_ATTRIBUTION
+  }).addTo(exploreMap);
+  tiles.on('tileerror', () => {
+    S.mapTileError = true;
+    refreshMapLayers();
+  });
+  mapMarkerLayer = L.layerGroup();
+  mapHeatLayer = L.heatLayer([], {
+    radius: 26,
+    blur: 20,
+    maxZoom: 12,
+    minOpacity: 0.22,
+    max: 1,
+    gradient: { 0.25: '#FFE35B', 0.55: '#FFAA2D', 0.8: '#FF6330', 1: '#DF2F27' }
+  });
+  refreshMapLayers();
+  requestAnimationFrame(() => exploreMap?.invalidateSize());
+}
+
+function destroyExploreMap() {
+  if (exploreMap) exploreMap.remove();
+  exploreMap = null;
+  mapMarkerLayer = null;
+  mapHeatLayer = null;
+}
+
+async function changeMapScope(scope) {
+  const previousScope = S.mapScope;
+  S.mapScope = scope;
+  $('#mapStatus').textContent = 'Loading observations…';
+  $$('[data-act="mapscope"]').forEach((button) => {
+    const selected = button.dataset.arg === scope;
+    button.classList.toggle('on', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  try {
+    S.mapPins = (await get('/api/play/map?scope=' + scope)).pins;
+    refreshMapLayers();
+  } catch (e) {
+    S.mapScope = previousScope;
+    refreshMapLayers();
+    toast(e.message);
+  }
+}
+
 function render() {
+  destroyExploreMap();
   screen.innerHTML = V[S.view]();
   hydrate(screen);
   const nav = $('#nav');
@@ -220,6 +327,7 @@ function render() {
   if (showNav) {
     nav.innerHTML = NAV_ITEMS.map(([k, n]) => `<button class="${k === 'cap' ? 'cam' : ''} ${NAV_GROUP[S.view] === k ? 'on' : ''}" data-go="${k}" ${NAV_GROUP[S.view] === k ? 'aria-current="page"' : ''}><span>${NAV[k]}</span>${n}</button>`).join('');
   }
+  if (S.view === 'map') initializeExploreMap();
 }
 
 async function go(view, arg = null) {
@@ -276,7 +384,11 @@ const ACTIONS = {
     try { await post(`/api/play/challenges/${id}/claim`); toast('Reward claimed!'); await go('chal'); } catch (e) { toast(e.message); }
   },
   lb: async (scope) => { S.lbScope = scope; await go('lead'); },
-  mapscope: async (scope) => { S.mapScope = scope; await go('map'); },
+  mapscope: changeMapScope,
+  mapmode: (mode) => {
+    S.mapMode = mode;
+    refreshMapLayers();
+  },
   consent: async (_, el) => {
     const on = el.checked; let applyToExisting = false;
     if (!on) applyToExisting = confirm('Also remove your existing sightings from the research dataset?\n\nModels that were already trained cannot be undone.');

@@ -28,6 +28,7 @@ export const config = {
   isProd,
   port: Number(env.PORT || 3000),
   databaseUrl: env.DATABASE_URL || '',
+  databaseSsl: env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false },
   trustProxy: env.TRUST_PROXY ? Number(env.TRUST_PROXY) : (isProd ? 1 : 0),
   publicOrigin: env.PUBLIC_ORIGIN || `http://localhost:${env.PORT || 3000}`,
   uploadDir: env.UPLOAD_DIR || './storage/vault',
