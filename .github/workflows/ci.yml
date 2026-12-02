@@ -4,6 +4,8 @@ permissions: { contents: read }
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_SSL: 'false'
     services:
       postgres:
         image: postgres:16
