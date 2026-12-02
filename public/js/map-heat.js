@@ -3,16 +3,20 @@ export function buildHeatPoints(pins) {
   for (const pin of pins) {
     const lat = Number(pin.lat);
     const lon = Number(pin.lon);
+    const count = pin.count === undefined ? 1 : Number(pin.count);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       throw new TypeError('Map observations must have finite approximate coordinates.');
     }
+    if (!Number.isInteger(count) || count < 1) {
+      throw new TypeError('Map cell counts must be positive integers.');
+    }
     const key = `${lat}:${lon}`;
     const cell = cells.get(key) ?? { lat, lon, count: 0 };
-    cell.count += 1;
+    cell.count += count;
     cells.set(key, cell);
   }
 
-  const strongestCell = Math.max(...[...cells.values()].map((cell) => cell.count), 1);
+  const strongestCell = [...cells.values()].reduce((max, cell) => Math.max(max, cell.count), 1);
   return [...cells.values()].map((cell) => [
     cell.lat,
     cell.lon,

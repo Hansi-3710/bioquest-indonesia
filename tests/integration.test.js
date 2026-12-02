@@ -10,6 +10,7 @@ import { generateSync } from 'otplib';
 import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { pool } from '../src/db.js';
+import { COOKIE, createSession } from '../src/middleware/auth.js';
 import { hashPassword } from '../src/security/password.js';
 import { encryptField, emailBlindIndex, decryptField } from '../src/security/crypto.js';
 import { verifyChain } from '../src/services/audit.js';
@@ -69,6 +70,21 @@ async function registerExplorer(client, email, displayName) {
     email, password: pw, displayName, acceptTerms: true
   });
   assert.equal(response.status, 201, JSON.stringify(response.data));
+}
+
+async function createSignedInExplorer(client, email, displayName) {
+  const { rows: [user] } = await owner.query(
+    `INSERT INTO users (email_enc, email_hash, display_name, password_hash)
+     VALUES ($1, $2, $3, $4)
+     RETURNING id, role`,
+    [encryptField(email, 'users.email'), emailBlindIndex(email), displayName, await hashPassword(pw)]
+  );
+  client.csrf = await createSession(
+    { ip: '127.0.0.1', get: () => 'integration-test' },
+    { cookie: (name, token) => { client.cookie = `${name}=${token}`; } },
+    user,
+    { mfaPassed: true }
+  );
 }
 
 test('security headers are strict', async () => {
@@ -214,7 +230,7 @@ test('map markers and heat data use only this explorer’s eligible approximate 
   assert.equal(all.data.pins.length, 4);
   assert.ok(all.data.pins.some((pin) => pin.slug === 'ladybug'));
   assert.ok(!all.data.pins.some((pin) => pin.id === unlocated.id), 'unlocated observations are excluded');
-  assert.deepEqual(Object.keys(all.data.pins[0]).sort(), ['id', 'kind', 'lat', 'lon', 'name', 'slug']);
+  assert.deepEqual(Object.keys(all.data.pins[0]).sort(), ['id', 'kind', 'lat', 'lon', 'name', 'observedAt', 'slug']);
   assert.ok(all.data.pins.every((pin) => !('geo' in pin) && !('gps' in pin)), 'exact GPS is never returned');
 
   const normalCell = cellFor(-6.9, 107.6, false);
@@ -234,6 +250,105 @@ test('map markers and heat data use only this explorer’s eligible approximate 
   assert.ok(animals.data.pins.every((pin) => pin.kind !== 'tree' && pin.kind !== 'flower'));
   assert.equal(buildHeatPoints(animals.data.pins).length, 2);
   assert.equal(all.data.pins.length, 4, 'another explorer’s sighting is isolated');
+});
+
+test('community heat aggregates consented sightings with filters and coarse cells only', async (t) => {
+  const consentedContributors = [];
+  t.after(async () => {
+    for (const contributor of consentedContributors) {
+      const response = await contributor.call('PATCH', '/api/me/community-map-consent', { share: false });
+      assert.equal(response.status, 200);
+    }
+  });
+
+  const contributor = new Client();
+  const email = `heat${tag}@t.io`;
+  await createSignedInExplorer(contributor, email, 'Heat Explorer');
+  const session = await contributor.call('GET', '/api/auth/me');
+  assert.equal(session.data.user.consentCommunityMap, false, 'community map consent is separate and off by default');
+  assert.equal((await contributor.call('PATCH', '/api/me/community-map-consent', { share: true })).status, 200);
+  consentedContributors.push(contributor);
+
+  const repeated = await createSighting(contributor, 'ladybug', ['-6.9', '107.6']);
+  await createSighting(contributor, 'ladybug', ['-6.9', '107.6']);
+  await createSighting(contributor, 'jasmine', ['-6.2', '107.6']);
+  await createSighting(contributor, 'javan-tree-frog', null);
+  const sensitive = await createSighting(contributor, 'javan-hawk-eagle', ['-6.9', '107.6']);
+  await owner.query('UPDATE observations SET observed_at = now() - interval \'400 days\' WHERE id = $1', [repeated.id]);
+
+  const optedIn = new Client();
+  await createSignedInExplorer(optedIn, `heatoptin${tag}@t.io`, 'Opted In');
+  await optedIn.call('PATCH', '/api/me/community-map-consent', { share: true });
+  consentedContributors.push(optedIn);
+  await createSighting(optedIn, 'ladybug', ['-6.9', '107.6']);
+
+  const optedOut = new Client();
+  await createSignedInExplorer(optedOut, `heatoptout${tag}@t.io`, 'Opted Out');
+  await createSighting(optedOut, 'ladybug', ['-6.9', '107.6']);
+
+  const all = await contributor.call('GET', '/api/play/heat-map');
+  assert.equal(all.status, 200, JSON.stringify(all.data));
+  assert.equal(all.data.totalSightings, 5, 'located sightings from both opted-in explorers are included, but not opted-out or unlocated sightings');
+  assert.deepEqual(Object.keys(all.data).sort(), ['cells', 'dateBounds', 'species', 'totalSightings']);
+  assert.ok(all.data.cells.every((cell) => {
+    assert.deepEqual(Object.keys(cell).sort(), ['count', 'lat', 'lon']);
+    return true;
+  }), 'heat cells expose only counts and approximate coordinates');
+  const normalCell = cellFor(-6.9, 107.6, false);
+  const sensitiveCell = cellFor(-6.9, 107.6, true);
+  assert.deepEqual(sensitive.cell, { lat: sensitiveCell.cell_lat, lon: sensitiveCell.cell_lon },
+    'manual identification retains the sensitive species cell size');
+  const repeatedCell = all.data.cells.find((cell) => cell.lat === normalCell.cell_lat && cell.lon === normalCell.cell_lon);
+  assert.equal(repeatedCell.count, 3, 'repeated sightings in one cell increase that cell count');
+  assert.ok(all.data.cells.some((cell) => cell.lat === sensitiveCell.cell_lat && cell.lon === sensitiveCell.cell_lon),
+    'manually identified sensitive species retain their coarser stored cell');
+  const aggregatedHeat = buildHeatPoints(all.data.cells);
+  assert.equal(aggregatedHeat.find(([lat, lon]) => lat === normalCell.cell_lat && lon === normalCell.cell_lon)[2], 1);
+  assert.ok(aggregatedHeat.some(([, , intensity]) => intensity < 1), 'aggregated cell counts drive relative heat intensity');
+  const ladybug = all.data.species.find((row) => row.slug === 'ladybug');
+  assert.equal(ladybug.count, 3);
+  assert.ok(ladybug.latestAt);
+  assert.ok(!JSON.stringify(all.data).includes('userId') && !JSON.stringify(all.data).includes(repeated.id),
+    'aggregates contain no contributor identity or observation IDs');
+
+  const plants = await contributor.call('GET', '/api/play/heat-map?speciesMode=category&categories=plants');
+  assert.equal(plants.data.totalSightings, 1);
+  assert.equal(plants.data.species[0].slug, 'jasmine');
+  const oneSpecies = await contributor.call('GET', '/api/play/heat-map?speciesMode=species&species=ladybug');
+  assert.equal(oneSpecies.data.totalSightings, 3);
+  const animals = await contributor.call('GET', '/api/play/heat-map?scope=animals');
+  assert.equal(animals.data.totalSightings, 4);
+  assert.ok(animals.data.species.every((row) => row.kind !== 'tree' && row.kind !== 'flower'));
+
+  const from = new Date(Date.now() - 30 * 86400000).toISOString();
+  const to = new Date(Date.now() + 86400000).toISOString();
+  const recent = await contributor.call('GET', `/api/play/heat-map?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+  assert.equal(recent.data.totalSightings, 4, 'the temporal filter excludes sightings outside the selected interval');
+  const invalidRange = await contributor.call('GET', `/api/play/heat-map?from=${encodeURIComponent(to)}`);
+  assert.equal(invalidRange.status, 400, 'a partial time range is rejected');
+
+  await optedIn.call('PATCH', '/api/me/community-map-consent', { share: false });
+  const optedOutSummary = await contributor.call('GET', '/api/play/heat-map');
+  assert.equal(optedOutSummary.data.totalSightings, 4, 'turning consent off removes that contributor from subsequent aggregates');
+});
+
+test('Observations returns all owned map sightings beyond the former 300-pin cap', async () => {
+  const explorer = new Client();
+  const email = `mapmany${tag}@t.io`;
+  await createSignedInExplorer(explorer, email, 'Map Collector');
+  const { rows: [user] } = await owner.query('SELECT id FROM users WHERE email_hash = $1', [emailBlindIndex(email)]);
+  const { rows: [species] } = await owner.query('SELECT id FROM species WHERE slug = $1', ['ladybug']);
+  const cell = cellFor(-6.9, 107.6, false);
+  await owner.query(
+    `INSERT INTO observations (user_id, species_id, user_choice, cell_lat, cell_lon, observed_at)
+     SELECT $1, $2, 'manual', $3, $4, now() - (n * interval '1 minute')
+       FROM generate_series(1, 305) AS n`,
+    [user.id, species.id, cell.cell_lat, cell.cell_lon]
+  );
+  const response = await explorer.call('GET', '/api/play/map?scope=all');
+  assert.equal(response.status, 200);
+  assert.equal(response.data.pins.length, 305);
+  assert.ok(response.data.pins.every((pin) => pin.slug === 'ladybug'));
 });
 
 test('map has no marker or heat data for a fresh explorer', async () => {

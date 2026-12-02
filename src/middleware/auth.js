@@ -44,7 +44,8 @@ export async function loadSession(req, res, next) {
   try {
     const { rows } = await query(
       `SELECT s.id AS sid, s.csrf_hash, s.mfa_passed, s.last_seen_at,
-              u.id, u.role, u.display_name, u.disabled, u.mfa_enabled, u.consent_research, u.onboarded, u.community
+              u.id, u.role, u.display_name, u.disabled, u.mfa_enabled, u.consent_research,
+              u.consent_community_map, u.onboarded, u.community
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > now()`, [sha256(token)]);
     const r = rows[0];
@@ -61,7 +62,8 @@ export async function loadSession(req, res, next) {
     req.auth = {
       sessionId: r.sid, csrfHash: r.csrf_hash, mfaPassed: r.mfa_passed,
       user: { id: r.id, role: r.role, displayName: r.display_name, mfaEnabled: r.mfa_enabled,
-              consentResearch: r.consent_research, onboarded: r.onboarded, community: r.community }
+              consentResearch: r.consent_research, consentCommunityMap: r.consent_community_map,
+              onboarded: r.onboarded, community: r.community }
     };
     next();
   } catch (e) { next(e); }

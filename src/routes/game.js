@@ -93,13 +93,46 @@ game.get('/map', async (req, res, next) => {
     const user = req.auth.user;
     const rows = await withIdentity(user, async (db) => {
       const { rows } = await db.query(
-        `SELECT o.id, o.cell_lat AS lat, o.cell_lon AS lon, s.slug, s.common_name AS name, s.kind
+        `SELECT o.id, o.cell_lat AS lat, o.cell_lon AS lon, s.slug, s.common_name AS name, s.kind,
+                o.observed_at AS "observedAt"
            FROM observations o JOIN species s ON s.id = o.species_id
           WHERE o.user_id = $1 AND o.cell_lat IS NOT NULL AND o.user_choice <> 'none'
             ${scope === 'animals' ? "AND s.kind NOT IN ('tree','flower')" : ''}
-          ORDER BY o.observed_at DESC LIMIT 300`, [user.id]);
+          ORDER BY o.observed_at DESC`, [user.id]);
       return rows;
     });
     res.json({ pins: rows });
+  } catch (e) { next(e); }
+});
+
+const mapCategory = z.enum(['animals', 'plants', 'insects', 'birds', 'amphibians', 'reptiles', 'mammals', 'other']);
+const communityMapQuery = z.object({
+  scope: z.enum(['all', 'animals']).default('all'),
+  speciesMode: z.enum(['all', 'category', 'species']).default('all'),
+  categories: z.string().max(200).optional()
+    .transform((value) => value ? value.split(',') : [])
+    .pipe(z.array(mapCategory).max(8)),
+  species: z.string().max(4000).optional()
+    .transform((value) => value ? value.split(',') : [])
+    .pipe(z.array(z.string().regex(/^[a-z0-9-]+$/)).max(100)),
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional()
+}).strict().superRefine((filters, ctx) => {
+  if (Boolean(filters.from) !== Boolean(filters.to)) {
+    ctx.addIssue({ code: 'custom', message: 'Choose both dates for a custom range.' });
+  } else if (filters.from && filters.to && new Date(filters.from) >= new Date(filters.to)) {
+    ctx.addIssue({ code: 'custom', message: 'The start date must be before the end date.' });
+  }
+});
+
+// Only aggregated approximate cells and species totals leave the database.
+game.get('/heat-map', async (req, res, next) => {
+  try {
+    const filters = communityMapQuery.parse(req.query);
+    const { rows: [result] } = await query(
+      `SELECT community_map_summary($1, $2, $3, $4, $5, $6) AS summary`,
+      [filters.scope, filters.speciesMode, filters.categories, filters.species, filters.from ?? null, filters.to ?? null]
+    );
+    res.json(result.summary);
   } catch (e) { next(e); }
 });

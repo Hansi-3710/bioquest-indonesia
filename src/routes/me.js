@@ -46,19 +46,35 @@ me.patch('/consent', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// This consent is separate from research/model-training consent. Turning it
+// off immediately removes the contributor's rows from community aggregates.
+me.patch('/community-map-consent', async (req, res, next) => {
+  try {
+    const b = z.object({ share: z.boolean() }).strict().parse(req.body);
+    await query(
+      'UPDATE users SET consent_community_map = $2, consent_community_map_at = now() WHERE id = $1',
+      [req.auth.user.id, b.share]
+    );
+    await audit(req, 'community_map.consent.change', { meta: { share: b.share } });
+    res.json({ ok: true, share: b.share });
+  } catch (e) { next(e); }
+});
+
 // Download everything we hold about you (data portability).
 me.get('/export', async (req, res, next) => {
   try {
     const user = req.auth.user;
     const data = await withIdentity(user, async (db) => {
-      const { rows: [u] } = await db.query('SELECT email_enc, display_name, community, points, created_at, consent_research FROM users WHERE id = $1', [user.id]);
+      const { rows: [u] } = await db.query(
+        'SELECT email_enc, display_name, community, points, created_at, consent_research, consent_community_map FROM users WHERE id = $1',
+        [user.id]);
       const obs = await db.query(
         `SELECT o.id, s.common_name AS species, o.status, o.place_label, o.notes_enc, o.geo_enc, o.observed_at, o.consent_research,
                 (SELECT json_agg(json_build_object('id', m.id, 'kind', m.kind, 'bytes', m.bytes)) FROM media m WHERE m.observation_id = o.id) AS media
            FROM observations o LEFT JOIN species s ON s.id = o.species_id WHERE o.user_id = $1 ORDER BY o.observed_at`, [user.id]);
       return {
         profile: { email: decryptField(u.email_enc, 'users.email'), displayName: u.display_name, community: u.community, points: u.points,
-                   createdAt: u.created_at, shareForResearch: u.consent_research },
+                   createdAt: u.created_at, shareForResearch: u.consent_research, shareForCommunityMap: u.consent_community_map },
         observations: obs.rows.map((o) => ({
           id: o.id, species: o.species, status: o.status, place: o.place_label, observedAt: o.observed_at, shareForResearch: o.consent_research,
           notes: o.notes_enc ? decryptField(o.notes_enc, 'observations.notes') : null,

@@ -24,10 +24,12 @@ npm run setup          # generates .env with fresh random secrets (chmod 600)
 createdb bioquest      # then edit MIGRATE_DATABASE_URL in .env to match your Postgres owner login
 npm run migrate        # creates tables, security policies, DB roles, seeds 12 species
 npm run dev            # http://localhost:3000
-npm test               # 15 end-to-end security + feature tests (needs the migrated DB)
+npm test               # end-to-end security + feature tests (needs the migrated DB)
 ```
 
-The Explore map uses the 300 most recent eligible, located observations in the signed-in user's account. Observation markers use BioQuest's approximate cells; the heat layer is derived from those same markers. Satellite imagery comes from [Esri World Imagery](https://goto.arcgisonline.com/maps/World_Imagery), with provider attribution shown on the map. The browser requests only map tile coordinates from Esri, never observation records or GPS. The CSP permits imagery only from `server.arcgisonline.com`; review Esri's current usage terms before deployment.
+The Explore map's **Observations** mode shows all eligible, located sightings from the signed-in user, with no pin limit. **Species Heat Map** aggregates eligible, located sightings across explorers who separately opt in to community map sharing (off by default); opting in applies to existing and future eligible sightings. Both modes use stored approximate cells, including the coarser cells assigned to sensitive species. The heat map endpoint returns aggregate cell and species counts only—not observation or user IDs, names, photos, or exact GPS. Species/category and time-range filters update the map and its sighting count immediately.
+
+Satellite imagery comes from [Esri World Imagery](https://goto.arcgisonline.com/maps/World_Imagery), with provider attribution shown on the map. The browser requests only map tile coordinates from Esri, never observation records or GPS. The CSP permits imagery only from `server.arcgisonline.com`; review Esri's current usage terms before deployment.
 
 Database connections use SSL by default. For local PostgreSQL installations without SSL, set `DATABASE_SSL=false`.
 

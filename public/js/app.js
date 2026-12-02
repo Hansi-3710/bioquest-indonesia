@@ -4,14 +4,22 @@ import { NAV, BACK, BADGE, LOGO, ILL, speciesIcon } from './icons.js';
 import { buildHeatPoints } from './map-heat.js';
 
 const S = {
-  user: null, view: 'boot', arg: null, summary: null, species: [], mapPins: [], lb: null,
-  lbScope: 'community', mapScope: 'all', mapMode: 'observations', mapTileError: false,
+  user: null, view: 'boot', arg: null, summary: null, species: [], mapPins: [], mapHeat: null, lb: null,
+  lbScope: 'community', mapMode: 'observations', mapTileError: false,
+  mapFilters: {
+    speciesMode: 'all', categories: [], species: [], range: 'all', from: '', to: ''
+  },
+  mapLoading: false, mapError: '',
   authTab: 'login', err: '', ob: 0, busy: false,
   cap: { files: [], urls: [], lat: null, lon: null, notes: '', place: '', share: false },
   result: null, saved: null, mine: []
 };
 const bySlug = (slug) => S.species.find((s) => s.slug === slug);
 const screen = $('#screen');
+const MAP_CATEGORIES = [
+  ['animals', 'Animals'], ['plants', 'Plants'], ['mammals', 'Mammals'], ['birds', 'Birds'],
+  ['reptiles', 'Reptiles'], ['amphibians', 'Amphibians'], ['insects', 'Insects'], ['other', 'Other']
+];
 
 // ---------------------------------------------------------------- small views
 const art = (sp, wide) => sp
@@ -168,21 +176,84 @@ const V = {
   },
 
   map() {
+    const customRange = S.mapFilters.range === 'custom';
     return `<h2>Explore map</h2>
-      <div class="map-options">
-        <div class="row" role="group" aria-label="Observation filter">
-          ${[['all', 'All'], ['animals', 'Animals']].map(([k, n]) =>
-            `<button class="chip ${S.mapScope === k ? 'on' : ''}" data-act="mapscope" data-arg="${k}" aria-pressed="${S.mapScope === k}">${n}</button>`).join('')}
-        </div>
-        <div class="map-modes" role="group" aria-label="Map mode">
-          ${[['observations', 'Observations'], ['heat', 'Heat map']].map(([k, n]) =>
+      <div class="map-toolbar">
+        <div class="map-modes" role="group" aria-label="Map display">
+          ${[['observations', 'Observations'], ['heat', 'Species Heat Map']].map(([k, n]) =>
             `<button class="chip ${S.mapMode === k ? 'on' : ''}" data-act="mapmode" data-arg="${k}" aria-pressed="${S.mapMode === k}">${n}</button>`).join('')}
         </div>
       </div>
-      <div id="exploreMap" class="explore-map" role="application" aria-label="Interactive satellite map of your observations"></div>
-      <div id="mapLegend" class="map-legend" hidden><span class="mute sm">Fewer</span><i class="map-legend-gradient"></i><span class="mute sm">More observations</span></div>
-      <p id="mapStatus" class="mute sm map-status" role="status"></p>
-      <div class="card"><b>Privacy</b><p class="mute sm">Markers use approximate areas, never exact GPS. Rare and endangered species are blurred even more, and only your own eligible sightings are shown.</p></div>`;
+      <section class="map-filter-card" aria-label="Map filters">
+        <div class="map-filter-heading"><div><h3>Filter sightings</h3><p class="mute sm">Changes apply as you make them.</p></div>
+          <button class="map-reset" data-act="resetmapfilters">Reset filters</button></div>
+        <div class="map-filter-grid">
+          <div class="map-filter-section">
+            <span class="map-filter-label">Species selection</span>
+            <div class="map-filter-modes" role="group" aria-label="Species selection type">
+              ${[['all', 'All species'], ['category', 'Categories'], ['species', 'Species']].map(([k, n]) =>
+                `<button class="chip ${S.mapFilters.speciesMode === k ? 'on' : ''}" data-act="mapspeciesmode" data-arg="${k}" aria-pressed="${S.mapFilters.speciesMode === k}">${n}</button>`).join('')}
+            </div>
+            <div id="mapCategoryPanel" class="map-choice-panel" ${S.mapFilters.speciesMode !== 'category' ? 'hidden' : ''}>
+              <p class="mute sm">Include sightings matching any selected category.</p>
+              <div class="map-choice-list">
+                ${MAP_CATEGORIES.map(([key, name]) => `<label class="map-choice">
+                  <input type="checkbox" data-map-category="${key}" ${S.mapFilters.categories.includes(key) ? 'checked' : ''}>
+                  <span>${name}</span></label>`).join('')}
+              </div>
+            </div>
+            <div id="mapSpeciesPanel" class="map-choice-panel" ${S.mapFilters.speciesMode !== 'species' ? 'hidden' : ''}>
+              <label class="sr" for="mapSpeciesSearch">Search species</label>
+              <input id="mapSpeciesSearch" class="input map-species-search" type="search" placeholder="Search species">
+              <div class="map-choice-list map-species-list">
+                ${S.species.map((species) => `<label class="map-choice" data-map-name="${esc(species.name.toLowerCase())}">
+                  <input type="checkbox" data-map-species="${esc(species.slug)}" ${S.mapFilters.species.includes(species.slug) ? 'checked' : ''}>
+                  <span>${esc(species.name)}</span></label>`).join('')}
+              </div>
+            </div>
+          </div>
+          <div class="map-filter-section">
+            <label class="map-filter-label" for="mapTimeRange">Time range</label>
+            <select id="mapTimeRange" class="input">
+              ${[['all', 'All time'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 12 months'], ['custom', 'Custom range']]
+                .map(([value, name]) => `<option value="${value}" ${S.mapFilters.range === value ? 'selected' : ''}>${name}</option>`).join('')}
+            </select>
+            <div id="mapCustomDates" class="map-custom-dates ${customRange ? 'enabled' : ''}" aria-disabled="${!customRange}">
+              <label class="map-date-label">From<input id="mapDateFrom" class="input" type="date" value="${esc(S.mapFilters.from)}" ${customRange ? '' : 'disabled'}></label>
+              <label class="map-date-label">To<input id="mapDateTo" class="input" type="date" value="${esc(S.mapFilters.to)}" ${customRange ? '' : 'disabled'}></label>
+            </div>
+            <div class="map-timeline-panel">
+              <div class="map-timeline-heading"><b>Time window</b><span id="mapTimelineStatus">Drag to adjust the range</span></div>
+              <div class="map-timeline">
+                <div class="map-timeline-track"></div><div id="mapTimelineFill" class="map-timeline-fill"></div>
+                <input id="mapRangeStart" type="range" min="0" max="1" value="0" aria-label="Start date of range">
+                <input id="mapRangeEnd" type="range" min="0" max="1" value="1" aria-label="End date of range">
+              </div>
+              <div class="map-timeline-labels"><span id="mapTimelineFrom">—</span><span id="mapTimelineTo">—</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="map-result-card" aria-label="Filtered sighting map and breakdown">
+        <div class="map-result-heading">
+          <div><h3 id="mapTitle">Observations</h3><p id="mapDescription" class="mute sm"></p></div>
+          <p class="map-count" aria-live="polite"><strong id="mapSightingsCount">—</strong><span> sightings included</span><small id="mapSpeciesCount"></small></p>
+        </div>
+        <div id="exploreMap" class="explore-map" role="application" aria-label="Interactive satellite map"></div>
+        <div class="map-result-footer">
+          <div id="mapLegend" class="map-legend" hidden aria-label="Relative sighting count per area, from fewer to more">
+            <span>Fewer per area</span><i class="map-legend-gradient" aria-hidden="true"></i><span>More per area</span>
+          </div>
+          <span id="mapContext" class="map-context"></span>
+        </div>
+        <p id="mapStatus" class="mute sm map-status" role="status"></p>
+        <div id="mapEmptyState" class="map-empty-state" hidden></div>
+      </section>
+      <section class="map-breakdown-card">
+        <div class="map-breakdown-heading"><div><h3>Species breakdown</h3><p class="mute sm">Sightings and latest observation for the selected filters.</p></div></div>
+        <div id="mapBreakdown" class="map-breakdown" tabindex="0" aria-label="Scrollable species breakdown"></div>
+      </section>
+      <p id="mapPrivacy" class="map-privacy mute sm"></p>`;
   },
 
   prof() {
@@ -194,6 +265,7 @@ const V = {
       <h3>Badges</h3><div class="grid g3" style="margin:8px 0 16px">${m.badges.map((b) => `<div class="card badge ${b.earned ? '' : 'off'}" style="margin:0" title="${esc(b.hint)}">${BADGE}<div>${esc(b.name)}</div></div>`).join('')}</div>
       <h3>Privacy & account</h3>
       <div class="card"><label class="check" style="margin:0"><input type="checkbox" data-act="consent" ${u.consentResearch ? 'checked' : ''}><span><b>Share verified sightings with researchers</b><br><span class="mute sm">Used to train species-identification models. Applies to future uploads.</span></span></label></div>
+      <div class="card"><label class="check" style="margin:0"><input type="checkbox" data-act="community-map-consent" ${u.consentCommunityMap ? 'checked' : ''}><span><b>Include my sightings in the Species Heat Map</b><br><span class="mute sm">Your species, approximate cell and observation date contribute to community totals. Your name, photos and exact GPS are never included. Applies to eligible existing and future sightings; you can turn it off any time.</span></span></label></div>
       <form class="card" data-form="profile"><label class="field"><span>Display name</span><input class="input" name="displayName" value="${esc(m.displayName)}" maxlength="30" required></label>
         <label class="field"><span>School or community</span><input class="input" name="community" value="${esc(m.community)}" maxlength="60"></label><button class="btn alt" type="submit">Save changes</button></form>
       <div class="grid" style="margin-top:6px"><button class="btn alt" data-act="export">Download my data</button><button class="btn alt" data-act="pw-dialog">Change password</button>
@@ -208,12 +280,31 @@ const NAV_GROUP = { home: 'home', disc: 'disc', sp: 'disc', map: 'map', prof: 'p
 
 const loadSummary = async () => { S.summary = await get('/api/play/summary'); };
 const loadSpecies = async () => { S.species = (await get('/api/play/species')).species; };
+const localDateValue = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const localDate = (value) => new Date(`${value}T00:00:00`);
+const dayNumber = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+const MAP_TIMELINE_DAYS = 400;
+
 const LOADERS = {
   home: () => Promise.all([loadSummary(), loadSpecies()]),
   disc: loadSpecies, chal: loadSummary, prof: loadSummary,
   sp: async () => { await loadSpecies(); S.mine = (await get('/api/observations')).observations; },
   lead: async () => { S.lb = await get('/api/play/leaderboard?scope=' + S.lbScope); },
-  map: async () => { S.mapPins = (await get('/api/play/map?scope=' + S.mapScope)).pins; }
+  map: async () => {
+    const [map, species] = await Promise.all([get('/api/play/map?scope=all'), get('/api/play/species')]);
+    S.mapPins = map.pins;
+    S.species = species.species;
+    S.mapHeat = null;
+    S.mapError = '';
+    if (S.mapMode === 'heat') {
+      try {
+        S.mapHeat = await get(heatMapUrl());
+      } catch (e) {
+        S.mapError = e.message;
+        throw e;
+      }
+    }
+  }
 };
 
 const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
@@ -221,42 +312,256 @@ const SATELLITE_ATTRIBUTION = 'Source: Esri, Vantor, Earthstar Geographics, and 
 let exploreMap = null;
 let mapMarkerLayer = null;
 let mapHeatLayer = null;
+let mapTimelineActiveHandle = 'end';
+let heatRequestSequence = 0;
+let heatRequestTimer = null;
 
-function refreshMapLayers() {
-  if (!exploreMap) return;
-  const L = window.L;
-  mapMarkerLayer.clearLayers();
-  for (const pin of S.mapPins) {
-    const marker = L.marker([Number(pin.lat), Number(pin.lon)], { title: pin.name, alt: pin.name })
-      .bindTooltip(pin.name);
-    marker.on('click', () => go('sp', pin.slug));
-    mapMarkerLayer.addLayer(marker);
+function selectedDateRange() {
+  const range = S.mapFilters.range;
+  if (range === 'all') return null;
+  if (range === 'custom') {
+    if (!S.mapFilters.from || !S.mapFilters.to || S.mapFilters.from > S.mapFilters.to) return null;
+    return { from: S.mapFilters.from, to: S.mapFilters.to };
   }
-  mapHeatLayer.setLatLngs(buildHeatPoints(S.mapPins));
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(start.getDate() - Number(range));
+  return { from: localDateValue(start), to: localDateValue(end) };
+}
 
-  const activeLayer = S.mapMode === 'heat' ? mapHeatLayer : mapMarkerLayer;
-  const inactiveLayer = S.mapMode === 'heat' ? mapMarkerLayer : mapHeatLayer;
-  if (exploreMap.hasLayer(inactiveLayer)) exploreMap.removeLayer(inactiveLayer);
-  if (!exploreMap.hasLayer(activeLayer)) exploreMap.addLayer(activeLayer);
+function currentDateDomain() {
+  const end = localDate(localDateValue(new Date()));
+  const start = new Date(end);
+  start.setDate(start.getDate() - MAP_TIMELINE_DAYS);
+  return { start, end, span: MAP_TIMELINE_DAYS };
+}
 
-  $$('[data-act="mapscope"]').forEach((button) => {
-    const selected = button.dataset.arg === S.mapScope;
-    button.classList.toggle('on', selected);
-    button.setAttribute('aria-pressed', String(selected));
+function dateAtMapOffset(offset, domain) {
+  const date = new Date(domain.start);
+  date.setDate(date.getDate() + offset);
+  return date;
+}
+
+function getFilteredMapPins() {
+  const dates = selectedDateRange();
+  const invalidCustom = S.mapFilters.range === 'custom'
+    && (!S.mapFilters.from || !S.mapFilters.to || S.mapFilters.from > S.mapFilters.to);
+  if (invalidCustom) return [];
+  const start = dates ? localDate(dates.from).getTime() : -Infinity;
+  const endDate = dates ? localDate(dates.to) : null;
+  if (endDate) endDate.setDate(endDate.getDate() + 1);
+  const end = endDate ? endDate.getTime() : Infinity;
+  return S.mapPins.filter((pin) => {
+    if (S.mapFilters.speciesMode === 'species' && !S.mapFilters.species.includes(pin.slug)) return false;
+    if (S.mapFilters.speciesMode === 'category' && !S.mapFilters.categories.some((category) => {
+      if (category === 'animals') return !['tree', 'flower'].includes(pin.kind);
+      if (category === 'plants') return ['tree', 'flower'].includes(pin.kind);
+      if (category === 'other') return pin.kind === 'other';
+      return `${category.slice(0, -1)}` === pin.kind;
+    })) return false;
+    const observedAt = new Date(pin.observedAt).getTime();
+    return !Number.isFinite(observedAt) || (observedAt >= start && observedAt < end);
   });
+}
+
+function breakdownForPins(pins) {
+  const species = new Map();
+  for (const pin of pins) {
+    const record = species.get(pin.slug) ?? { slug: pin.slug, name: pin.name, kind: pin.kind, count: 0, latestAt: pin.observedAt };
+    record.count += 1;
+    if (new Date(pin.observedAt) > new Date(record.latestAt)) record.latestAt = pin.observedAt;
+    species.set(pin.slug, record);
+  }
+  return [...species.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+function syncMapFilterControls() {
+  if (!$('#mapTimeRange')) return;
   $$('[data-act="mapmode"]').forEach((button) => {
     const selected = button.dataset.arg === S.mapMode;
     button.classList.toggle('on', selected);
     button.setAttribute('aria-pressed', String(selected));
   });
+  $$('[data-act="mapspeciesmode"]').forEach((button) => {
+    const selected = button.dataset.arg === S.mapFilters.speciesMode;
+    button.classList.toggle('on', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  $('#mapCategoryPanel').hidden = S.mapFilters.speciesMode !== 'category';
+  $('#mapSpeciesPanel').hidden = S.mapFilters.speciesMode !== 'species';
+  $$('[data-map-category]').forEach((input) => { input.checked = S.mapFilters.categories.includes(input.dataset.mapCategory); });
+  $$('[data-map-species]').forEach((input) => { input.checked = S.mapFilters.species.includes(input.dataset.mapSpecies); });
+
+  const custom = S.mapFilters.range === 'custom';
+  const select = $('#mapTimeRange');
+  if (select.value !== S.mapFilters.range) select.value = S.mapFilters.range;
+  const domain = currentDateDomain();
+  const minDate = localDateValue(domain.start);
+  const maxDate = localDateValue(domain.end);
+  const customDates = $('#mapCustomDates');
+  customDates.classList.toggle('enabled', custom);
+  customDates.setAttribute('aria-disabled', String(!custom));
+  $('#mapDateFrom').disabled = !custom;
+  $('#mapDateTo').disabled = !custom;
+  $('#mapDateFrom').min = minDate;
+  $('#mapDateTo').min = minDate;
+  $('#mapDateFrom').max = maxDate;
+  $('#mapDateTo').max = maxDate;
+  $('#mapDateFrom').value = S.mapFilters.from;
+  $('#mapDateTo').value = S.mapFilters.to;
+
+  const startInput = $('#mapRangeStart');
+  const endInput = $('#mapRangeEnd');
+  const max = domain.span;
+  startInput.max = String(max);
+  endInput.max = String(max);
+  startInput.disabled = false;
+  endInput.disabled = false;
+  let startOffset = 0;
+  let endOffset = max;
+  const dates = selectedDateRange();
+  if (dates) {
+    startOffset = Math.max(0, Math.min(max, dayNumber(localDate(dates.from)) - dayNumber(domain.start)));
+    endOffset = Math.max(startOffset, Math.min(max, dayNumber(localDate(dates.to)) - dayNumber(domain.start)));
+  }
+  startInput.value = String(startOffset);
+  endInput.value = String(endOffset);
+  const handlesOverlap = startOffset === endOffset;
+  startInput.style.zIndex = handlesOverlap && mapTimelineActiveHandle === 'start' ? '2' : '';
+  endInput.style.zIndex = handlesOverlap && mapTimelineActiveHandle === 'end' ? '2' : '';
+  const fill = $('#mapTimelineFill');
+  fill.style.left = `${startOffset / max * 100}%`;
+  fill.style.width = `${(endOffset - startOffset) / max * 100}%`;
+  $('#mapTimelineStatus').textContent = custom ? 'Custom range updates live' : 'Drag to switch to Custom range';
+  $('#mapTimelineFrom').textContent = dateAtMapOffset(startOffset, domain)
+    .toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  $('#mapTimelineTo').textContent = dateAtMapOffset(endOffset, domain)
+    .toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function heatMapUrl() {
+  const params = new URLSearchParams({ speciesMode: S.mapFilters.speciesMode });
+  if (S.mapFilters.speciesMode === 'category' && S.mapFilters.categories.length) {
+    params.set('categories', S.mapFilters.categories.join(','));
+  }
+  if (S.mapFilters.speciesMode === 'species' && S.mapFilters.species.length) {
+    params.set('species', S.mapFilters.species.join(','));
+  }
+  const dates = selectedDateRange();
+  if (dates) {
+    const from = localDate(dates.from);
+    const to = localDate(dates.to);
+    to.setDate(to.getDate() + 1);
+    params.set('from', from.toISOString());
+    params.set('to', to.toISOString());
+  }
+  return `/api/play/heat-map?${params}`;
+}
+
+function applyMapFilters({ debounce = false } = {}) {
+  syncMapFilterControls();
+  if (S.mapMode !== 'heat') {
+    refreshMapLayers();
+    return;
+  }
+  const invalidCustom = S.mapFilters.range === 'custom'
+    && (!S.mapFilters.from || !S.mapFilters.to || S.mapFilters.from > S.mapFilters.to);
+  const sequence = ++heatRequestSequence;
+  if (heatRequestTimer) clearTimeout(heatRequestTimer);
+  S.mapError = '';
+  if (invalidCustom) {
+    S.mapHeat = null;
+    S.mapLoading = false;
+    refreshMapLayers();
+    return;
+  }
+  S.mapLoading = true;
+  S.mapHeat = null;
+  refreshMapLayers();
+  const load = async () => {
+    try {
+      const result = await get(heatMapUrl());
+      if (sequence !== heatRequestSequence) return;
+      S.mapHeat = result;
+    } catch (e) {
+      if (sequence !== heatRequestSequence) return;
+      S.mapError = e.message;
+    } finally {
+      if (sequence === heatRequestSequence) {
+        S.mapLoading = false;
+        refreshMapLayers();
+      }
+    }
+  };
+  if (debounce) heatRequestTimer = setTimeout(load, 140);
+  else load();
+}
+
+function refreshMapLayers() {
+  syncMapFilterControls();
+  const pins = S.mapMode === 'observations' ? getFilteredMapPins() : [];
+  const breakdown = S.mapMode === 'heat' ? S.mapHeat?.species ?? [] : breakdownForPins(pins);
+  const count = S.mapMode === 'heat' ? S.mapHeat?.totalSightings ?? 0 : pins.length;
+  const invalidCustom = S.mapFilters.range === 'custom'
+    && (!S.mapFilters.from || !S.mapFilters.to || S.mapFilters.from > S.mapFilters.to);
+  $('#mapTitle').textContent = S.mapMode === 'heat' ? 'Species Heat Map' : 'Observations';
+  $('#mapDescription').textContent = S.mapMode === 'heat'
+    ? 'Brighter areas show more eligible sightings in the same approximate cell.'
+    : 'Your own eligible sightings, shown at their approximate cells.';
+  $('#mapSightingsCount').textContent = S.mapLoading ? 'Updating…' : String(count);
+  $('#mapSpeciesCount').textContent = S.mapLoading ? '' : `${breakdown.length} species`;
   $('#mapLegend').hidden = S.mapMode !== 'heat';
-  $('#mapStatus').textContent = S.mapTileError
-    ? 'Satellite imagery could not be loaded. Check your connection and try again.'
-    : S.mapPins.length === 0
-      ? 'No eligible sightings with a location in this view yet.'
-      : S.mapMode === 'heat'
-        ? 'Warmer areas show higher concentrations of your approximate sightings.'
-        : 'Select a marker to open that species.';
+  $('#mapContext').textContent = `${S.mapFilters.range === 'all' ? 'All time' : S.mapFilters.range === 'custom' ? 'Custom dates' : `Last ${S.mapFilters.range} days`} · approximate locations · dates shown in local time`;
+  $('#mapPrivacy').textContent = S.mapMode === 'heat'
+    ? 'Community heat includes eligible, located sightings from explorers who opted in. It shows aggregate counts on pre-coarsened cells, never names, photos, exact GPS or individual pins.'
+    : 'Only your eligible, located sightings are shown. Cells are approximate, and sensitive species use coarser cells even when identified manually.';
+
+  const empty = $('#mapEmptyState');
+  const isEmpty = !S.mapLoading && !S.mapError && (invalidCustom || count === 0);
+  empty.hidden = !isEmpty;
+  if (isEmpty && invalidCustom) {
+    empty.textContent = 'Choose a valid start and end date to apply the custom range.';
+  } else if (isEmpty && S.mapMode === 'heat' && !S.user?.consentCommunityMap) {
+    empty.innerHTML = `No community sightings match these filters yet. Only opted-in explorers are included. <button class="map-reset" data-go="prof">Manage map-sharing preference</button>`;
+  } else if (isEmpty) {
+    empty.textContent = S.mapMode === 'heat'
+      ? 'No community sightings match these filters. Try another species or time range.'
+      : 'No eligible, located sightings match these filters. Try another species or time range.';
+  }
+
+  $('#mapStatus').textContent = S.mapError
+    ? 'Map results could not be loaded. Try changing a filter again.'
+    : S.mapTileError
+      ? 'Satellite imagery could not be loaded. Check your connection and try again.'
+      : S.mapLoading
+        ? 'Updating map results…'
+        : invalidCustom
+          ? 'Choose both dates and make sure the start date is not after the end date.'
+          : S.mapMode === 'heat'
+            ? 'Heat values compare sighting counts within the current filters.'
+            : 'Select a marker to open that species.';
+  $('#mapBreakdown').innerHTML = S.mapLoading
+    ? '<p class="map-breakdown-empty">Updating species totals…</p>'
+    : breakdown.length
+      ? `<table><thead><tr><th>Species</th><th>Sightings</th><th>Most recent</th></tr></thead><tbody>${breakdown.map((species) =>
+        `<tr><td>${esc(species.name)}</td><td>${species.count}</td><td>${fmtDateTime(species.latestAt)}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="map-breakdown-empty">No species to show for these filters.</p>';
+
+  if (!exploreMap) return;
+  const L = window.L;
+  mapMarkerLayer.clearLayers();
+  for (const pin of pins) {
+    const marker = L.marker([Number(pin.lat), Number(pin.lon)], { title: pin.name, alt: pin.name })
+      .bindTooltip(pin.name);
+    marker.on('click', () => go('sp', pin.slug));
+    mapMarkerLayer.addLayer(marker);
+  }
+  mapHeatLayer.setLatLngs(buildHeatPoints(S.mapHeat?.cells ?? []));
+
+  const activeLayer = S.mapMode === 'heat' ? mapHeatLayer : mapMarkerLayer;
+  const inactiveLayer = S.mapMode === 'heat' ? mapMarkerLayer : mapHeatLayer;
+  if (exploreMap.hasLayer(inactiveLayer)) exploreMap.removeLayer(inactiveLayer);
+  if (!exploreMap.hasLayer(activeLayer)) exploreMap.addLayer(activeLayer);
 }
 
 function initializeExploreMap() {
@@ -280,12 +585,12 @@ function initializeExploreMap() {
   });
   mapMarkerLayer = L.layerGroup();
   mapHeatLayer = L.heatLayer([], {
-    radius: 26,
-    blur: 20,
+    radius: 30,
+    blur: 14,
     maxZoom: 12,
-    minOpacity: 0.22,
-    max: 1,
-    gradient: { 0.25: '#FFE35B', 0.55: '#FFAA2D', 0.8: '#FF6330', 1: '#DF2F27' }
+    minOpacity: 0.46,
+    max: 0.85,
+    gradient: { 0.15: '#000004', 0.35: '#57106e', 0.57: '#bc3754', 0.78: '#f98e09', 1: '#fcffa4' }
   });
   refreshMapLayers();
   requestAnimationFrame(() => exploreMap?.invalidateSize());
@@ -298,23 +603,81 @@ function destroyExploreMap() {
   mapHeatLayer = null;
 }
 
-async function changeMapScope(scope) {
-  const previousScope = S.mapScope;
-  S.mapScope = scope;
-  $('#mapStatus').textContent = 'Loading observations…';
-  $$('[data-act="mapscope"]').forEach((button) => {
-    const selected = button.dataset.arg === scope;
-    button.classList.toggle('on', selected);
-    button.setAttribute('aria-pressed', String(selected));
-  });
-  try {
-    S.mapPins = (await get('/api/play/map?scope=' + scope)).pins;
+function changeMapMode(mode) {
+  if (S.mapMode === mode) return;
+  S.mapMode = mode;
+  if (mode === 'heat') applyMapFilters();
+  else {
+    heatRequestSequence += 1;
+    if (heatRequestTimer) clearTimeout(heatRequestTimer);
+    S.mapLoading = false;
+    S.mapError = '';
     refreshMapLayers();
-  } catch (e) {
-    S.mapScope = previousScope;
-    refreshMapLayers();
-    toast(e.message);
   }
+}
+
+function changeMapSpeciesMode(mode) {
+  S.mapFilters.speciesMode = mode;
+  applyMapFilters({ debounce: S.mapMode === 'heat' });
+}
+
+function changeMapTimeRange(range) {
+  S.mapFilters.range = range;
+  if (range === 'all') {
+    S.mapFilters.from = '';
+    S.mapFilters.to = '';
+  } else if (range === 'custom') {
+    const domain = currentDateDomain();
+    if (!S.mapFilters.from || !S.mapFilters.to) {
+      S.mapFilters.from = localDateValue(domain.start);
+      S.mapFilters.to = localDateValue(domain.end);
+    }
+  } else {
+    const dates = selectedDateRange();
+    S.mapFilters.from = dates.from;
+    S.mapFilters.to = dates.to;
+  }
+  applyMapFilters({ debounce: S.mapMode === 'heat' });
+}
+
+function changeMapTimeline(handle) {
+  mapTimelineActiveHandle = handle;
+  const domain = currentDateDomain();
+  const start = $('#mapRangeStart');
+  const end = $('#mapRangeEnd');
+  let startOffset = Number(start.value);
+  let endOffset = Number(end.value);
+  if (startOffset > endOffset) {
+    if (handle === 'start') startOffset = endOffset;
+    else endOffset = startOffset;
+  }
+  S.mapFilters.range = 'custom';
+  S.mapFilters.from = localDateValue(dateAtMapOffset(startOffset, domain));
+  S.mapFilters.to = localDateValue(dateAtMapOffset(endOffset, domain));
+  applyMapFilters({ debounce: S.mapMode === 'heat' });
+}
+
+function changeMapDate(changed) {
+  mapTimelineActiveHandle = changed === 'from' ? 'start' : 'end';
+  const domain = currentDateDomain();
+  const minDate = localDateValue(domain.start);
+  const maxDate = localDateValue(domain.end);
+  const clamp = (value) => value ? (value < minDate ? minDate : value > maxDate ? maxDate : value) : '';
+  let from = clamp($('#mapDateFrom').value);
+  let to = clamp($('#mapDateTo').value);
+  if (from && to && from > to) {
+    if (changed === 'from') to = from;
+    else from = to;
+  }
+  S.mapFilters.from = from;
+  S.mapFilters.to = to;
+  S.mapFilters.range = 'custom';
+  applyMapFilters({ debounce: S.mapMode === 'heat' });
+}
+
+function resetMapFilters() {
+  S.mapFilters = { speciesMode: 'all', categories: [], species: [], range: 'all', from: '', to: '' };
+  applyMapFilters({ debounce: S.mapMode === 'heat' });
 }
 
 function render() {
@@ -384,16 +747,23 @@ const ACTIONS = {
     try { await post(`/api/play/challenges/${id}/claim`); toast('Reward claimed!'); await go('chal'); } catch (e) { toast(e.message); }
   },
   lb: async (scope) => { S.lbScope = scope; await go('lead'); },
-  mapscope: changeMapScope,
-  mapmode: (mode) => {
-    S.mapMode = mode;
-    refreshMapLayers();
-  },
+  mapmode: changeMapMode,
+  mapspeciesmode: changeMapSpeciesMode,
+  resetmapfilters: resetMapFilters,
   consent: async (_, el) => {
     const on = el.checked; let applyToExisting = false;
     if (!on) applyToExisting = confirm('Also remove your existing sightings from the research dataset?\n\nModels that were already trained cannot be undone.');
     try { await patch('/api/me/consent', { research: on, applyToExisting }); S.user.consentResearch = on; toast(on ? 'Thanks for helping researchers.' : 'Sharing turned off.'); }
     catch (e) { el.checked = !on; toast(e.message); }
+  },
+  'community-map-consent': async (_, el) => {
+    const share = el.checked;
+    try {
+      await patch('/api/me/community-map-consent', { share });
+      S.user.consentCommunityMap = share;
+      toast(share ? 'Your approximate sightings will be included in community totals.' : 'Your sightings were removed from community totals.');
+      if (S.view === 'map' && S.mapMode === 'heat') applyMapFilters();
+    } catch (e) { el.checked = !share; toast(e.message); }
   },
   export: async () => {
     try {
@@ -486,6 +856,41 @@ document.addEventListener('click', (e) => {
   ACTIONS[t.dataset.act]?.(t.dataset.arg, t);
 });
 document.addEventListener('change', (e) => { if (e.target.dataset.act === 'consent') ACTIONS.consent(null, e.target); });
+document.addEventListener('change', (e) => {
+  const target = e.target;
+  if (target.dataset.act === 'community-map-consent') {
+    ACTIONS['community-map-consent'](null, target);
+  } else if (target.matches('[data-map-category]')) {
+    const category = target.dataset.mapCategory;
+    S.mapFilters.categories = target.checked
+      ? [...new Set([...S.mapFilters.categories, category])]
+      : S.mapFilters.categories.filter((value) => value !== category);
+    applyMapFilters({ debounce: S.mapMode === 'heat' });
+  } else if (target.matches('[data-map-species]')) {
+    const species = target.dataset.mapSpecies;
+    S.mapFilters.species = target.checked
+      ? [...new Set([...S.mapFilters.species, species])]
+      : S.mapFilters.species.filter((value) => value !== species);
+    applyMapFilters({ debounce: S.mapMode === 'heat' });
+  } else if (target.id === 'mapTimeRange') {
+    changeMapTimeRange(target.value);
+  } else if (target.id === 'mapDateFrom') {
+    changeMapDate('from');
+  } else if (target.id === 'mapDateTo') {
+    changeMapDate('to');
+  }
+});
+document.addEventListener('input', (e) => {
+  const target = e.target;
+  if (target.id === 'mapRangeStart') changeMapTimeline('start');
+  else if (target.id === 'mapRangeEnd') changeMapTimeline('end');
+  else if (target.id === 'mapSpeciesSearch') {
+    const search = target.value.trim().toLowerCase();
+    $$('.map-species-list .map-choice').forEach((choice) => {
+      choice.hidden = !choice.dataset.mapName.includes(search);
+    });
+  }
+});
 document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('circle[data-go]')) { e.preventDefault(); go(e.target.dataset.go, e.target.dataset.arg); }
 });
