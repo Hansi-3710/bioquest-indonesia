@@ -10,7 +10,7 @@ export const pool = new pg.Pool({
   max: 10,
   idleTimeoutMillis: 30_000,
   statement_timeout: 15_000,
-  ssl: { rejectUnauthorized: false }
+  ssl: config.databaseSsl
 });
 
 /** Run `fn(client)` in a transaction with the caller's identity attached, so

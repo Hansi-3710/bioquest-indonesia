@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS users (
   mfa_last_step    bigint      NOT NULL DEFAULT 0,        -- blocks TOTP replay
   consent_research boolean     NOT NULL DEFAULT false,    -- may uploads train models?
   consent_at       timestamptz,
+  consent_community_map boolean NOT NULL DEFAULT false,  -- may coarse sightings appear in community aggregates?
+  consent_community_map_at timestamptz,
   failed_logins    integer     NOT NULL DEFAULT 0,
   locked_until     timestamptz,
   disabled         boolean     NOT NULL DEFAULT false,
@@ -40,6 +42,8 @@ CREATE TABLE IF NOT EXISTS users (
   created_at       timestamptz NOT NULL DEFAULT now(),
   last_login_at    timestamptz
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_community_map boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_community_map_at timestamptz;
 
 -- ------------------------------------------------------------- sessions
 -- Only the SHA-256 of the session token is stored; a database leak cannot
@@ -192,7 +196,11 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bioquest_worker') THEN
     CREATE ROLE bioquest_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bioquest_map_aggregator') THEN
+    CREATE ROLE bioquest_map_aggregator NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
 END $$;
+ALTER ROLE bioquest_map_aggregator NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
@@ -202,6 +210,8 @@ GRANT SELECT, INSERT, UPDATE ON models TO bioquest_app;
 GRANT SELECT ON species TO bioquest_app;
 GRANT SELECT, INSERT ON audit_log TO bioquest_app;        -- no UPDATE / DELETE
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO bioquest_app;
+GRANT USAGE ON SCHEMA public TO bioquest_map_aggregator;
+GRANT SELECT ON users, observations, species TO bioquest_map_aggregator;
 
 -- The training worker can only see what it needs: queued jobs, the species
 -- list, and media of verified + consented observations. It never sees users.
@@ -227,6 +237,7 @@ CREATE OR REPLACE FUNCTION app_role() RETURNS text LANGUAGE sql STABLE AS
 DROP POLICY IF EXISTS obs_owner      ON observations;
 DROP POLICY IF EXISTS obs_researcher ON observations;
 DROP POLICY IF EXISTS obs_worker     ON observations;
+DROP POLICY IF EXISTS obs_community_map ON observations;
 CREATE POLICY obs_owner ON observations FOR ALL TO bioquest_app
   USING (user_id = app_uid()) WITH CHECK (user_id = app_uid());
 -- Researchers only ever see observations whose owners opted in to research use.
@@ -235,6 +246,88 @@ CREATE POLICY obs_researcher ON observations FOR ALL TO bioquest_app
   WITH CHECK (app_role() = 'researcher' AND consent_research);
 CREATE POLICY obs_worker ON observations FOR SELECT TO bioquest_worker
   USING (status = 'verified' AND consent_research);
+CREATE POLICY obs_community_map ON observations FOR SELECT TO bioquest_map_aggregator
+  USING (EXISTS (
+    SELECT 1 FROM public.users AS u
+     WHERE u.id = observations.user_id AND u.consent_community_map
+  ));
+
+-- A dedicated no-login role can read consented rows under RLS, but only this
+-- security-definer function exposes the cell/species aggregates to the app.
+CREATE OR REPLACE FUNCTION community_map_summary(
+  p_scope text,
+  p_species_mode text,
+  p_categories text[],
+  p_species_slugs text[],
+  p_from timestamptz,
+  p_to_exclusive timestamptz
+) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  WITH eligible AS MATERIALIZED (
+    SELECT o.cell_lat AS lat, o.cell_lon AS lon, o.observed_at,
+           s.slug, s.common_name, s.kind
+      FROM public.observations AS o
+      JOIN public.species AS s ON s.id = o.species_id
+     WHERE o.cell_lat IS NOT NULL AND o.cell_lon IS NOT NULL
+       AND o.user_choice <> 'none'
+       AND (p_scope = 'all' OR (p_scope = 'animals' AND s.kind NOT IN ('tree', 'flower')))
+  ),
+  filtered AS MATERIALIZED (
+    SELECT *
+      FROM eligible
+     WHERE CASE p_species_mode
+       WHEN 'all' THEN true
+       WHEN 'species' THEN slug = ANY(COALESCE(p_species_slugs, ARRAY[]::text[]))
+       WHEN 'category' THEN
+         ('animals' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind NOT IN ('tree', 'flower'))
+         OR ('plants' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind IN ('tree', 'flower'))
+         OR ('insects' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind = 'insect')
+         OR ('birds' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind = 'bird')
+         OR ('amphibians' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind = 'amphibian')
+         OR ('reptiles' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind = 'reptile')
+         OR ('mammals' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind = 'mammal')
+         OR ('other' = ANY(COALESCE(p_categories, ARRAY[]::text[])) AND kind = 'other')
+       ELSE false
+     END
+       AND (p_from IS NULL OR observed_at >= p_from)
+       AND (p_to_exclusive IS NULL OR observed_at < p_to_exclusive)
+  ),
+  cells AS (
+    SELECT lat, lon, count(*)::int AS sightings
+      FROM filtered
+     GROUP BY lat, lon
+  ),
+  species_counts AS (
+    SELECT slug, common_name, kind, count(*)::int AS sightings, max(observed_at) AS latest_at
+      FROM filtered
+     GROUP BY slug, common_name, kind
+  )
+  SELECT jsonb_build_object(
+    'totalSightings', (SELECT count(*)::int FROM filtered),
+    'cells', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('lat', lat, 'lon', lon, 'count', sightings)
+                       ORDER BY sightings DESC, lat, lon)
+        FROM cells
+    ), '[]'::jsonb),
+    'species', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'slug', slug, 'name', common_name, 'kind', kind, 'count', sightings, 'latestAt', latest_at
+      ) ORDER BY sightings DESC, common_name)
+        FROM species_counts
+    ), '[]'::jsonb),
+    'dateBounds', jsonb_build_object(
+      'from', (SELECT min(observed_at) FROM eligible),
+      'to', (SELECT max(observed_at) FROM eligible)
+    )
+  );
+$$;
+GRANT CREATE ON SCHEMA public TO bioquest_map_aggregator;
+ALTER FUNCTION community_map_summary(text, text, text[], text[], timestamptz, timestamptz) OWNER TO bioquest_map_aggregator;
+REVOKE CREATE ON SCHEMA public FROM bioquest_map_aggregator;
+REVOKE ALL ON FUNCTION community_map_summary(text, text, text[], text[], timestamptz, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION community_map_summary(text, text, text[], text[], timestamptz, timestamptz) TO bioquest_app;
 
 DROP POLICY IF EXISTS media_owner      ON media;
 DROP POLICY IF EXISTS media_researcher ON media;

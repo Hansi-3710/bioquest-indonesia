@@ -3,7 +3,7 @@
 A citizen-science web app for Indonesian biodiversity. Students and community members photograph plants and
 animals, earn points and badges, and help researchers build a verified dataset that trains a species-identification model.
 
-* **Explorer app** (`/`): sign up, take or upload photos/videos, get AI suggestions, collect species, weekly challenges, leaderboard, map, privacy controls.
+* **Explorer app** (`/`): sign up, take or upload photos/videos, get AI suggestions, collect species, weekly challenges, leaderboard, interactive satellite map, privacy controls.
 * **Research dashboard** (`/research`): password + two-factor sign-in, review queue, dataset readiness, one-click model training, model activation, audit trail.
 * **Secure by default**: encrypted uploads, encrypted personal data, Row-Level Security, strict CSP. See [SECURITY.md](SECURITY.md).
 
@@ -24,8 +24,14 @@ npm run setup          # generates .env with fresh random secrets (chmod 600)
 createdb bioquest      # then edit MIGRATE_DATABASE_URL in .env to match your Postgres owner login
 npm run migrate        # creates tables, security policies, DB roles, seeds 12 species
 npm run dev            # http://localhost:3000
-npm test               # 13 end-to-end security + feature tests (needs the migrated DB)
+npm test               # end-to-end security + feature tests (needs the migrated DB)
 ```
+
+The Explore map's **Observations** mode shows all eligible, located sightings from the signed-in user, with no pin limit. Valid GPS coordinates worldwide are accepted; a place label alone does not put a sighting on the map. **Species Heat Map** aggregates eligible, located sightings across explorers who separately opt in to community map sharing (off by default); opting in applies to existing and future eligible sightings. Both modes use stored approximate cells, including the coarser cells assigned to sensitive species. The heat map endpoint returns aggregate cell and species counts only—not observation or user IDs, names, photos, or exact GPS. Species/category and time-range filters update the map and its sighting count immediately.
+
+Satellite imagery comes from [Esri World Imagery](https://goto.arcgisonline.com/maps/World_Imagery), with provider attribution shown on the map. The browser requests only map tile coordinates from Esri, never observation records or GPS. The CSP permits imagery only from `server.arcgisonline.com`; review Esri's current usage terms before deployment.
+
+Database connections use SSL by default. For local PostgreSQL installations without SSL, set `DATABASE_SSL=false`.
 
 Or with Docker: `npm run setup && docker compose up -d --build` (then put HTTPS in front, see below).
 

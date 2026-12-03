@@ -17,7 +17,9 @@ const GENERIC_LOGIN_ERROR = 'Email or password is incorrect, or the account is t
 
 const publicUser = (u) => ({
   id: u.id, role: u.role, displayName: u.displayName ?? u.display_name,
-  consentResearch: u.consentResearch ?? u.consent_research, onboarded: u.onboarded, community: u.community
+  consentResearch: u.consentResearch ?? u.consent_research,
+  consentCommunityMap: u.consentCommunityMap ?? u.consent_community_map ?? false,
+  onboarded: u.onboarded, community: u.community
 });
 
 auth.post('/register', registerLimiter, async (req, res, next) => {
@@ -37,7 +39,7 @@ auth.post('/register', registerLimiter, async (req, res, next) => {
     const ins = await query(
       `INSERT INTO users (email_enc, email_hash, display_name, community, password_hash, consent_research, consent_at)
        VALUES ($1,$2,$3,$4,$5,$6, CASE WHEN $6 THEN now() END)
-       ON CONFLICT (email_hash) DO NOTHING RETURNING id, role, display_name, community, consent_research, onboarded`,
+       ON CONFLICT (email_hash) DO NOTHING RETURNING id, role, display_name, community, consent_research, consent_community_map, onboarded`,
       [encryptField(body.email, 'users.email'), emailBlindIndex(body.email), body.displayName,
        body.community || 'My Community', passwordHash, body.consentResearch]
     );
