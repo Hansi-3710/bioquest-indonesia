@@ -12,3 +12,4 @@
 - Keep the timeline available across a fixed 400-day window ending today, with calendar selections constrained to that window and never beyond the current local date.
 - Show the number of sightings included in the current map and a scrollable species breakdown with each species' sighting count and most recent observation.
 - Use an accessible, high-contrast heat ramp with a **Fewer per area → More per area** legend. Explain that locations are approximate and dates use local time.
+- Accept valid GPS coordinates worldwide. Outside the legacy Indonesia grid, adjust longitude cell spacing by latitude to keep approximate cells coarse; automatically frame the map around available sightings. Existing observations with no stored location remain unmappable until a location-editing flow is added.

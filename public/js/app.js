@@ -98,7 +98,7 @@ const V = {
       : `<div class="photo"><img src="${c.urls[i]}" alt="Your photo ${i + 1}"></div>`).join('');
     return `${backBtn('cap')}<h2>Your photo</h2><div style="margin:10px 0">${media}</div>${errBox()}
       <form data-form="upload" novalidate>
-        <div class="card"><div class="row between"><div><b>Location</b><div class="mute sm" id="locState">${c.lat != null ? 'Added. Others only ever see an approximate area.' : 'Optional. Helps researchers map where species live.'}</div></div>
+        <div class="card"><div class="row between"><div><b>Location</b><div class="mute sm" id="locState">${c.lat != null ? 'Added. Others only ever see an approximate area.' : 'Optional. GPS is needed for maps; others only see an approximate area.'}</div></div>
           <button type="button" class="btn sm alt" data-act="locate">${c.lat != null ? 'Update' : 'Add'}</button></div></div>
         <label class="field"><span>Place name <small>(optional)</small></span><input class="input" name="place" maxlength="80" value="${esc(c.place)}" placeholder="e.g. Pond Loop, Taman Hijau"></label>
         <label class="field"><span>Notes <small>(optional)</small></span><textarea class="input" name="notes" maxlength="500" rows="3" placeholder="What was it doing?">${esc(c.notes)}</textarea></label>
@@ -312,6 +312,7 @@ const SATELLITE_ATTRIBUTION = 'Source: Esri, Vantor, Earthstar Geographics, and 
 let exploreMap = null;
 let mapMarkerLayer = null;
 let mapHeatLayer = null;
+let mapAutoFitModes = new Set();
 let mapTimelineActiveHandle = 'end';
 let heatRequestSequence = 0;
 let heatRequestTimer = null;
@@ -562,6 +563,16 @@ function refreshMapLayers() {
   const inactiveLayer = S.mapMode === 'heat' ? mapMarkerLayer : mapHeatLayer;
   if (exploreMap.hasLayer(inactiveLayer)) exploreMap.removeLayer(inactiveLayer);
   if (!exploreMap.hasLayer(activeLayer)) exploreMap.addLayer(activeLayer);
+
+  const coordinates = S.mapMode === 'heat'
+    ? (S.mapHeat?.cells ?? []).map(({ lat, lon }) => [Number(lat), Number(lon)])
+    : pins.map(({ lat, lon }) => [Number(lat), Number(lon)]);
+  const uniqueCoordinates = [...new Map(coordinates.map((point) => [point.join(','), point])).values()];
+  if (uniqueCoordinates.length && !mapAutoFitModes.has(S.mapMode)) {
+    mapAutoFitModes.add(S.mapMode);
+    if (uniqueCoordinates.length === 1) exploreMap.setView(uniqueCoordinates[0], 8);
+    else exploreMap.fitBounds(uniqueCoordinates, { padding: [28, 28], maxZoom: 8 });
+  }
 }
 
 function initializeExploreMap() {
@@ -573,6 +584,7 @@ function initializeExploreMap() {
   }
 
   S.mapTileError = false;
+  mapAutoFitModes = new Set();
   exploreMap = L.map('exploreMap', { zoomControl: true, scrollWheelZoom: true })
     .setView([-2.2, 118], 4);
   const tiles = L.tileLayer(SATELLITE_TILES, {
@@ -601,6 +613,7 @@ function destroyExploreMap() {
   exploreMap = null;
   mapMarkerLayer = null;
   mapHeatLayer = null;
+  mapAutoFitModes = new Set();
 }
 
 function changeMapMode(mode) {
